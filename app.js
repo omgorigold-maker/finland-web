@@ -42,6 +42,7 @@
     NAV_CONFIG: 'finland_nav_config_v1',
     APP_PREFS: 'finland_app_prefs_v1',
     WISE_DELETED_IDS: 'finland_wise_deleted_ids_v1',
+    REVOLUT_DELETED_IDS: 'finland_revolut_deleted_ids_v1',
     CALENDAR_PLAN: 'finland_calendar_plan_v1'
   };
 
@@ -577,21 +578,24 @@
             const incomingArr = JSON.parse(v);
             if (Array.isArray(existingArr) && Array.isArray(incomingArr)) {
               if (existingArr.length - incomingArr.length > 1 && !incoming._allow_bulk_delete) {
-                const getWiseKey = (item) => {
+                const getSyncKey = (item) => {
                   if (!item || typeof item !== 'object') return '';
-                  if (item.wise_id) return String(item.wise_id);
+                  if (item.wise_id) return 'wise:' + String(item.wise_id);
+                  if (item.revolut_id) return 'rev:' + String(item.revolut_id);
                   const idStr = String(item.id || '');
-                  return idStr.startsWith('exp_wise_') ? idStr.split('_').pop() : '';
+                  if (idStr.startsWith('exp_wise_')) return 'wise:' + idStr.split('_').pop();
+                  if (idStr.startsWith('exp_revolut_')) return 'rev:' + idStr.split('_').pop();
+                  return '';
                 };
                 const incomingIds = new Set(incomingArr.map(item => item && item.id).filter(Boolean));
-                const incomingWiseKeys = new Set(incomingArr.map(getWiseKey).filter(Boolean));
+                const incomingSyncKeys = new Set(incomingArr.map(getSyncKey).filter(Boolean));
                 const preserved = incomingArr.slice();
                 for (const oldItem of existingArr) {
-                  const wKey = getWiseKey(oldItem);
-                  if (oldItem && oldItem.id && !incomingIds.has(oldItem.id) && (!wKey || !incomingWiseKeys.has(wKey))) {
+                  const sKey = getSyncKey(oldItem);
+                  if (oldItem && oldItem.id && !incomingIds.has(oldItem.id) && (!sKey || !incomingSyncKeys.has(sKey))) {
                     preserved.push(oldItem);
                     incomingIds.add(oldItem.id);
-                    if (wKey) incomingWiseKeys.add(wKey);
+                    if (sKey) incomingSyncKeys.add(sKey);
                   }
                 }
                 merged[k] = JSON.stringify(preserved);
@@ -2778,6 +2782,7 @@ ${escapeHtml(data || '')}
     if (Array.isArray(state.expenses)) {
       const prevExpLen = state.expenses.length;
       const seenWiseKeys = new Set();
+      const seenRevolutKeys = new Set();
       state.expenses = state.expenses.filter(e => {
         if (!e) return false;
         const titleLower = (e.title || '').toLowerCase();
@@ -2789,6 +2794,11 @@ ${escapeHtml(data || '')}
         if (wiseKey) {
           if (seenWiseKeys.has(wiseKey)) return false;
           seenWiseKeys.add(wiseKey);
+        }
+        const revKey = eid.startsWith('exp_revolut_') ? eid.split('_').pop() : (e.revolut_id ? String(e.revolut_id) : '');
+        if (revKey) {
+          if (seenRevolutKeys.has(revKey)) return false;
+          seenRevolutKeys.add(revKey);
         }
         return true;
       });
@@ -2862,6 +2872,7 @@ ${escapeHtml(data || '')}
       [STORAGE_KEYS.DOCUMENT_CATEGORIES]: localStorage.getItem(STORAGE_KEYS.DOCUMENT_CATEGORIES) || '{}',
       [STORAGE_KEYS.WISHLIST]: localStorage.getItem(STORAGE_KEYS.WISHLIST) || '[]',
       [STORAGE_KEYS.WISE_DELETED_IDS]: localStorage.getItem(STORAGE_KEYS.WISE_DELETED_IDS) || '[]',
+      [STORAGE_KEYS.REVOLUT_DELETED_IDS]: localStorage.getItem(STORAGE_KEYS.REVOLUT_DELETED_IDS) || '[]',
       [STORAGE_KEYS.DISPLAY_CURRENCY]: state.displayCurrency || 'EUR',
       [STORAGE_KEYS.RATES_CACHE]: localStorage.getItem(STORAGE_KEYS.RATES_CACHE) || '{}',
       [STORAGE_KEYS.NAV_CONFIG]: localStorage.getItem(STORAGE_KEYS.NAV_CONFIG) || '{}',
@@ -3108,6 +3119,7 @@ ${escapeHtml(data || '')}
         STORAGE_KEYS.DOCUMENT_CATEGORIES,
         STORAGE_KEYS.WISHLIST,
         STORAGE_KEYS.WISE_DELETED_IDS,
+        STORAGE_KEYS.REVOLUT_DELETED_IDS,
         STORAGE_KEYS.DISPLAY_CURRENCY,
         STORAGE_KEYS.RATES_CACHE,
         STORAGE_KEYS.NAV_CONFIG,
@@ -3404,6 +3416,16 @@ ${escapeHtml(data || '')}
           if (!ignoredList.includes(item.wise_id)) {
             ignoredList.push(item.wise_id);
             localStorage.setItem('finland_wise_deleted_ids_v1', JSON.stringify(ignoredList));
+          }
+        } catch (e) {}
+      }
+      if (item.revolut_id) {
+        try {
+          const rawRevIgnored = localStorage.getItem(STORAGE_KEYS.REVOLUT_DELETED_IDS) || '[]';
+          const revIgnoredList = JSON.parse(rawRevIgnored);
+          if (!revIgnoredList.includes(item.revolut_id)) {
+            revIgnoredList.push(item.revolut_id);
+            localStorage.setItem(STORAGE_KEYS.REVOLUT_DELETED_IDS, JSON.stringify(revIgnoredList));
           }
         } catch (e) {}
       }
@@ -10912,6 +10934,9 @@ FOLDER CONTENTS:
       const wiseCount = Array.isArray(state.expenses)
         ? state.expenses.filter(e => e && (e.wise_id || String(e.id || '').startsWith('exp_wise_'))).length
         : 0;
+      const revCount = Array.isArray(state.expenses)
+        ? state.expenses.filter(e => e && (e.revolut_id || String(e.id || '').startsWith('exp_revolut_'))).length
+        : 0;
       const subCount = Array.isArray(state.subscriptions) ? state.subscriptions.length : 0;
       const projCount = (state.budget && Array.isArray(state.budget.projects)) ? state.budget.projects.length : 0;
       const leadCount = (state.budget && Array.isArray(state.budget.leads)) ? state.budget.leads.length : 0;
@@ -10927,7 +10952,8 @@ FOLDER CONTENTS:
 
       const countsEl = document.getElementById('helpVaultLiveCountsText');
       if (countsEl) {
-        countsEl.textContent = `${txCount} Expenses (${wiseCount} Wise) • ${subCount} Bills • ${projCount} Projects • ${notesCount} Notes • ${docsCount} Docs`;
+        const bankSummary = revCount > 0 ? `${wiseCount} Wise, ${revCount} Revolut` : `${wiseCount} Wise`;
+        countsEl.textContent = `${txCount} Expenses (${bankSummary}) • ${subCount} Bills • ${projCount} Projects • ${notesCount} Notes • ${docsCount} Docs`;
       }
 
       const doorEl = document.getElementById('helpAccessDoorText');
@@ -10937,7 +10963,74 @@ FOLDER CONTENTS:
           ? 'Cloud Web App • Synced with GitHub Vault & iCloud'
           : 'Local Mac Server • Synced with GitHub Vault & iCloud';
       }
+      refreshRevolutStatusUI();
     } catch (e) {}
+  }
+
+  async function refreshRevolutStatusUI() {
+    const statusText = document.getElementById('revolutStatusText');
+    const statusBadge = document.getElementById('revolutStatusBadge');
+    const connectBtn = document.getElementById('revolutConnectBtn');
+    const syncBtn = document.getElementById('revolutSyncNowBtn');
+    if (!statusText || !statusBadge) return;
+
+    if (isDemoMode()) {
+      statusText.textContent = 'Disabled in demo showcase';
+      statusBadge.textContent = 'Demo';
+      statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 font-bold shrink-0';
+      if (connectBtn) connectBtn.classList.add('hidden');
+      if (syncBtn) syncBtn.classList.add('hidden');
+      return;
+    }
+
+    if (isCloudVaultHost()) {
+      statusText.textContent = 'Synced automatically by your MacBook Air server';
+      statusBadge.textContent = 'Local Mac Only';
+      statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-bold shrink-0';
+      if (connectBtn) connectBtn.classList.add('hidden');
+      if (syncBtn) syncBtn.classList.add('hidden');
+      return;
+    }
+
+    try {
+      const resp = await fetch(getVaultEndpoint('/api/revolut/status'), { headers: getAuthHeaders() });
+      if (!resp.ok) throw new Error('Status unavailable');
+      const data = await resp.json();
+      const rev = (data && data.revolut) || {};
+
+      if (rev.connected) {
+        const ibans = (rev.accounts || []).map(a => a.iban || a.currency).filter(Boolean).join(', ');
+        const daysLeft = typeof rev.days_remaining === 'number' ? `${rev.days_remaining}d left` : 'Active';
+        statusText.textContent = ibans ? `Connected • ${ibans}` : 'Connected & auto-syncing';
+        statusBadge.textContent = `Connected (${daysLeft})`;
+        statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-bold shrink-0';
+        if (syncBtn) syncBtn.classList.remove('hidden');
+        if (connectBtn) {
+          connectBtn.classList.remove('hidden');
+          const label = connectBtn.querySelector('span');
+          if (label) label.textContent = 'Renew Link';
+        }
+      } else if (rev.configured) {
+        statusText.textContent = 'App key ready — click Connect Revolut to authorize';
+        statusBadge.textContent = 'Ready to Link';
+        statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 font-bold shrink-0';
+        if (syncBtn) syncBtn.classList.add('hidden');
+        if (connectBtn) {
+          connectBtn.classList.remove('hidden');
+          const label = connectBtn.querySelector('span');
+          if (label) label.textContent = 'Connect Revolut';
+        }
+      } else {
+        statusText.textContent = 'Not configured on this Mac yet';
+        statusBadge.textContent = 'Not Linked';
+        statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-bold shrink-0';
+        if (syncBtn) syncBtn.classList.add('hidden');
+      }
+    } catch (err) {
+      statusText.textContent = 'Managed on your local Mac server';
+      statusBadge.textContent = 'Offline';
+      statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 font-bold shrink-0';
+    }
   }
 
   function openForwardingModal() {
@@ -13777,6 +13870,96 @@ Status: Paid in Full`;
 
     const importJsonInput = document.getElementById('importJsonInput');
     if (importJsonInput) importJsonInput.addEventListener('change', handleJsonImport);
+
+    const revolutConnectBtn = document.getElementById('revolutConnectBtn');
+    const revolutSyncNowBtn = document.getElementById('revolutSyncNowBtn');
+    const revolutCompleteLinkBtn = document.getElementById('revolutCompleteLinkBtn');
+    const revolutCodeStep = document.getElementById('revolutCodeStep');
+    const revolutCodeInput = document.getElementById('revolutCodeInput');
+
+    if (revolutConnectBtn) {
+      revolutConnectBtn.addEventListener('click', () => {
+        requireVaultPin(async () => {
+          try {
+            const resp = await fetch(getVaultEndpoint('/api/revolut/auth/start'), {
+              method: 'POST',
+              headers: getAuthHeaders(),
+              body: '{}'
+            });
+            const res = await resp.json();
+            if (!resp.ok || !res.success || !res.url) {
+              showToast('Revolut Link Error', res.message || 'Could not start Revolut authorization.', 'alert');
+              return;
+            }
+            if (revolutCodeStep) revolutCodeStep.classList.remove('hidden');
+            window.open(res.url, '_blank', 'noopener');
+            showToast('Approve in Revolut', 'Approve access in the opened tab, then paste the redirected enablebanking.com link back here.', 'info');
+          } catch (err) {
+            showToast('Revolut Link Error', 'Could not reach local Mac server.', 'alert');
+          }
+        });
+      });
+    }
+
+    if (revolutCompleteLinkBtn) {
+      revolutCompleteLinkBtn.addEventListener('click', async () => {
+        const rawCode = revolutCodeInput ? revolutCodeInput.value.trim() : '';
+        if (!rawCode) {
+          showToast('Missing Link', 'Paste the redirected enablebanking.com/?code=... link first.', 'warning');
+          return;
+        }
+        revolutCompleteLinkBtn.disabled = true;
+        try {
+          const resp = await fetch(getVaultEndpoint('/api/revolut/auth/complete'), {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ code_or_url: rawCode })
+          });
+          const res = await resp.json();
+          if (!resp.ok || !res.success) {
+            showToast('Revolut Link Failed', res.message || 'Invalid or expired authorization code.', 'alert');
+            return;
+          }
+          if (revolutCodeInput) revolutCodeInput.value = '';
+          if (revolutCodeStep) revolutCodeStep.classList.add('hidden');
+          await pullFromVault({ forceRender: true });
+          await refreshRevolutStatusUI();
+          populateHelpVaultLiveStats();
+          const syncRes = res.sync_result || {};
+          showToast('Revolut Connected!', `Synced +${syncRes.added || 0} new and ${syncRes.updated || 0} matched transactions.`, 'success');
+        } catch (err) {
+          showToast('Revolut Link Failed', 'Could not reach local Mac server.', 'alert');
+        } finally {
+          revolutCompleteLinkBtn.disabled = false;
+        }
+      });
+    }
+
+    if (revolutSyncNowBtn) {
+      revolutSyncNowBtn.addEventListener('click', () => {
+        requireVaultPin(async () => {
+          const icon = revolutSyncNowBtn.querySelector('i, svg');
+          if (icon) icon.classList.add('animate-spin');
+          try {
+            const resp = await fetch(getVaultEndpoint('/api/revolut/sync'), { headers: getAuthHeaders() });
+            const data = await resp.json();
+            const res = (data && data.revolut_result) || {};
+            if (!resp.ok || !res.success) {
+              showToast('Revolut Sync Issue', res.message || 'Check your Revolut connection.', 'alert');
+              return;
+            }
+            await pullFromVault({ forceRender: true });
+            await refreshRevolutStatusUI();
+            populateHelpVaultLiveStats();
+            showToast('Revolut Synced', `+${res.added || 0} new, ${res.updated || 0} matched.`, 'success');
+          } catch (err) {
+            showToast('Revolut Sync Failed', 'Could not reach local Mac server.', 'alert');
+          } finally {
+            if (icon) icon.classList.remove('animate-spin');
+          }
+        });
+      });
+    }
 
     // Needs to Pay Modal & Event Listeners
     const openAddBillToPayBtn = document.getElementById('openAddBillToPayBtn');

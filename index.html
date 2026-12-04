@@ -4026,7 +4026,7 @@
                   </p>
                   <div class="border-t border-slate-100"></div>
                   <p>
-                    <strong class="text-slate-800">Wise Lock &amp; Anti-Wipe Guard:</strong> Only your MacBook Air polls Wise (locked by unique Wise ID so duplicates never happen), and every sync blocks empty or unrefreshed tabs from wiping your lists.
+                    <strong class="text-slate-800">Bank Sync Lock &amp; Anti-Wipe Guard:</strong> Only your MacBook Air polls Wise &amp; Revolut (locked by unique transaction IDs so duplicates never happen), and every sync blocks empty or unrefreshed tabs from wiping your lists.
                   </p>
                 </div>
               </div>
@@ -4060,6 +4060,39 @@
                   <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                   <span>Sync Now</span>
                 </button>
+              </div>
+            </div>
+
+            <!-- Revolut (DE Personal) Open Banking Sync -->
+            <div id="revolutSyncCard" class="mt-3 bg-white border border-slate-200/80 rounded-2xl p-4 shadow-2xs space-y-2.5">
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0 text-xs font-black">R</div>
+                  <div class="min-w-0">
+                    <span class="text-xs font-bold text-slate-800">Revolut Auto-Sync (Germany)</span>
+                    <p id="revolutStatusText" class="text-[11px] text-slate-500 truncate">Checking Revolut connection...</p>
+                  </div>
+                </div>
+                <span id="revolutStatusBadge" class="text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-bold shrink-0">Checking</span>
+              </div>
+
+              <div class="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
+                <button id="revolutSyncNowBtn" type="button" class="hidden px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-all cursor-pointer flex items-center gap-1.5">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                  <span>Sync Revolut</span>
+                </button>
+                <button id="revolutConnectBtn" type="button" class="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 active:scale-95 text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-2xs flex items-center gap-1.5">
+                  <i data-lucide="link" class="w-3.5 h-3.5"></i>
+                  <span>Connect Revolut</span>
+                </button>
+              </div>
+
+              <div id="revolutCodeStep" class="hidden pt-2 border-t border-slate-100 space-y-2">
+                <p class="text-[11px] text-slate-600">After approving in your Revolut phone app, copy the <code class="text-slate-800">enablebanking.com/?code=...</code> address from Chrome and paste it here:</p>
+                <div class="flex items-center gap-2">
+                  <input type="text" id="revolutCodeInput" placeholder="https://enablebanking.com/?code=..." class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs text-slate-900 font-mono placeholder-slate-400 focus:ring-2 focus:ring-slate-400/20 focus:border-slate-500 focus:bg-white focus:outline-none">
+                  <button id="revolutCompleteLinkBtn" type="button" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition-all cursor-pointer shrink-0">Finish Link</button>
+                </div>
               </div>
             </div>
           </div>
