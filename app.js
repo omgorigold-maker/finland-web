@@ -15601,7 +15601,8 @@ function initSortableWidgets() {
   function getAllCategoriesList() {
     const fixed = [
       { name: 'Monthly Expenses', emoji: '🗓️', label: 'Monthly Expenses' },
-      { name: 'Utilities', emoji: '💡', label: 'Bills & Utilities' }
+      { name: 'Utilities', emoji: '💡', label: 'Bills & Utilities' },
+      { name: 'Housing', emoji: '🏠', label: '🏠 Housing & Rent' }
     ];
 
     const budgetCats = (state.budget && Array.isArray(state.budget.categories)) 
@@ -47099,10 +47100,355 @@ ${sectionsText}
     showToast('Exported .ics Calendar', 'Includes Meetings, Calendar events & active Project Deadlines.', 'success');
   }
 
-  async function pushEventToGoogleCalendarApi({ title, date, time, location, gcalToken }) {
-    if (!gcalToken || !title || !date) return false;
+  const GCAL_EVENTS_ENDPOINT = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+  const GCAL_PAGE_SIZE = 250;
+  const GCAL_MAX_PAGES = 20;
+  const FINLAND_CAL_UID_SUFFIX = '@finland.local';
+  const FINLAND_PUSH_DESCRIPTION = 'Scheduled via Finland Calendar & Plan';
+
+  function normalizeCalendarTitle(title) {
+    return String(title || '')
+      .normalize('NFKC')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function looseCalendarTitle(title) {
+    return normalizeCalendarTitle(title)
+      .replace(/[^a-z0-9\u00c0-\u024f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function calendarTitleDistance(a, b) {
+    if (a === b) return 0;
+    if (!a || !b) return Math.max((a || '').length, (b || '').length);
+    if (Math.abs(a.length - b.length) > 2) return 3;
+    const prev = new Array(b.length + 1);
+    const curr = new Array(b.length + 1);
+    for (let j = 0; j <= b.length; j++) prev[j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      curr[0] = i;
+      let rowMin = curr[0];
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+        curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+        if (curr[j] < rowMin) rowMin = curr[j];
+      }
+      if (rowMin > 2) return 3;
+      for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+    }
+    return prev[b.length];
+  }
+
+  function calendarTitlesMatch(a, b) {
+    const na = normalizeCalendarTitle(a);
+    const nb = normalizeCalendarTitle(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const la = looseCalendarTitle(a);
+    const lb = looseCalendarTitle(b);
+    if (la && la === lb) return true;
+    const strip = (s) => s
+      .replace(/^finland project followup deadline\b[\s:–—-]*/, '')
+      .replace(/^deadline\b[\s:–—-]*/, '')
+      .replace(/^payment due\b[\s:–—-]*/, '')
+      .trim();
+    const sa = strip(na);
+    const sb = strip(nb);
+    if (sa && sb && sa === sb) return true;
+    if (la.length >= 24 && lb.length >= 24 && calendarTitleDistance(la, lb) <= 2) return true;
+    return false;
+  }
+
+  function googleCalendarTimeMin(now) {
+    const d = new Date(now instanceof Date ? now.getTime() : now);
+    d.setUTCMonth(d.getUTCMonth() - 18);
+    d.setUTCDate(1);
+    d.setUTCHours(0, 0, 0, 0);
+    return d.toISOString();
+  }
+
+  function buildGoogleCalendarListUrl(timeMin, pageToken) {
+    const params = [
+      'singleEvents=true',
+      'orderBy=startTime',
+      'showDeleted=false',
+      'maxResults=' + GCAL_PAGE_SIZE,
+      'timeMin=' + encodeURIComponent(timeMin)
+    ];
+    if (pageToken) params.push('pageToken=' + encodeURIComponent(pageToken));
+    return GCAL_EVENTS_ENDPOINT + '?' + params.join('&');
+  }
+
+  function googleEventWhen(ev) {
+    const startRaw = (ev && ev.start && (ev.start.dateTime || ev.start.date)) || '';
+    if (!startRaw) return null;
+    if (String(startRaw).indexOf('T') !== -1) {
+      const parts = String(startRaw).split('T');
+      return { date: parts[0], time: (parts[1] || '').substring(0, 5) };
+    }
+    return { date: String(startRaw), time: '' };
+  }
+
+  function finlandUidLocalId(iCalUID) {
+    const uid = String(iCalUID || '');
+    if (!uid.endsWith(FINLAND_CAL_UID_SUFFIX)) return '';
+    return uid.slice(0, -FINLAND_CAL_UID_SUFFIX.length);
+  }
+
+  function isFinlandProjectFollowupTitle(title) {
+    const norm = normalizeCalendarTitle(title);
+    if (!norm) return false;
+    return norm === 'finland project followup deadline' || norm.startsWith('finland project followup deadline');
+  }
+
+  function matchesFinlandProjectMirror(title, date, projects) {
+    if (isFinlandProjectFollowupTitle(title)) return true;
+    const list = Array.isArray(projects) ? projects : [];
+    for (let i = 0; i < list.length; i++) {
+      const proj = list[i];
+      if (!proj) continue;
+      const name = proj.title || proj.name || proj.client || 'Project';
+      const due = proj.dueDate || proj.expectedDate || '';
+      const pay = proj.paymentDueDate || (proj.proformaInvoice && proj.proformaInvoice.validUntil) || '';
+      if (due && due === date && calendarTitlesMatch(title, 'Deadline: ' + name)) return true;
+      if (pay && pay === date && calendarTitlesMatch(title, 'Payment Due: ' + name)) return true;
+    }
+    return false;
+  }
+
+  function mergePulledGoogleEvents(items, googleEvents, ctx) {
+    const context = ctx || {};
+    const list = (Array.isArray(items) ? items : []).map(item => ({ ...item }));
+    const deleted = new Set(context.deletedGcalIds || []);
+    const indexById = new Map();
+    const indexByGcal = new Map();
+    list.forEach((item, idx) => {
+      if (item && item.id) indexById.set(item.id, idx);
+      if (item && item.gcalId) indexByGcal.set(item.gcalId, idx);
+    });
+
+    let added = 0;
+    let linked = 0;
+    let skipped = 0;
+    let updated = 0;
+
+    const findByGoogleId = (evId) => {
+      if (indexByGcal.has(evId)) return indexByGcal.get(evId);
+      const gId = 'gcal_' + evId;
+      if (indexById.has(gId)) return indexById.get(gId);
+      return -1;
+    };
+
+    const findHandEntryByTitleDate = (title, date, evId) => {
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || String(item.id || '').startsWith('gcal_')) continue;
+        if (item.gcalId && item.gcalId !== evId) continue;
+        if (item.date === date && calendarTitlesMatch(item.title, title)) return i;
+      }
+      return -1;
+    };
+
+    const remember = (idx) => {
+      const item = list[idx];
+      if (item && item.id) indexById.set(item.id, idx);
+      if (item && item.gcalId) indexByGcal.set(item.gcalId, idx);
+    };
+
+    (googleEvents || []).forEach(ev => {
+      if (!ev || !ev.id || ev.status === 'cancelled') {
+        skipped++;
+        return;
+      }
+      const when = googleEventWhen(ev);
+      if (!when || !when.date) {
+        skipped++;
+        return;
+      }
+      const gId = 'gcal_' + ev.id;
+      if (deleted.has(gId) || deleted.has(ev.id)) {
+        skipped++;
+        return;
+      }
+
+      const summary = ev.summary || '';
+      const localFromUid = finlandUidLocalId(ev.iCalUID);
+      const privProps = ev.extendedProperties && ev.extendedProperties.private;
+      const sharedProps = ev.extendedProperties && ev.extendedProperties.shared;
+      const finlandId = (privProps && privProps.finlandId) || (sharedProps && sharedProps.finlandId) || '';
+
+      let idx = findByGoogleId(ev.id);
+      if (idx === -1 && localFromUid && indexById.has(localFromUid)) idx = indexById.get(localFromUid);
+      if (idx === -1 && finlandId && indexById.has(finlandId)) idx = indexById.get(finlandId);
+      if (idx === -1) idx = findHandEntryByTitleDate(summary, when.date, ev.id);
+
+      if (idx !== -1) {
+        const prev = list[idx];
+        const isImport = String(prev.id || '').startsWith('gcal_');
+        if (isImport) {
+          list[idx] = {
+            ...prev,
+            gcalId: ev.id,
+            title: summary || prev.title,
+            date: when.date,
+            time: when.time || prev.time || '',
+            location: ev.location || prev.location || '',
+            htmlLink: ev.htmlLink || prev.htmlLink || '',
+            syncGcal: true
+          };
+          remember(idx);
+          updated++;
+        } else if (prev.gcalId === ev.id) {
+          skipped++;
+        } else {
+          list[idx] = {
+            ...prev,
+            gcalId: ev.id,
+            syncGcal: prev.syncGcal !== false,
+            htmlLink: prev.htmlLink || ev.htmlLink || ''
+          };
+          remember(idx);
+          linked++;
+        }
+        return;
+      }
+
+      const finlandOrigin = !!(
+        localFromUid ||
+        finlandId ||
+        matchesFinlandProjectMirror(summary, when.date, context.projects) ||
+        (/scheduled via finland/i.test(String(ev.description || '')) && (
+          matchesFinlandProjectMirror(summary, when.date, context.projects) ||
+          isFinlandProjectFollowupTitle(summary)
+        ))
+      );
+      if (finlandOrigin) {
+        skipped++;
+        return;
+      }
+
+      list.push({
+        id: gId,
+        gcalId: ev.id,
+        title: summary || 'Google Calendar Event',
+        date: when.date,
+        time: when.time,
+        location: ev.location || '',
+        subType: 'meetings',
+        kind: 'calendar',
+        source: 'meetings',
+        syncGcal: true,
+        htmlLink: ev.htmlLink || ''
+      });
+      remember(list.length - 1);
+      added++;
+    });
+
+    return { items: list, added, linked, skipped, updated };
+  }
+
+  async function fetchAllGoogleCalendarEvents(token, options) {
+    const opts = options || {};
+    const fetchImpl = opts.fetch || fetch;
+    const now = opts.now ? new Date(opts.now) : new Date();
+    const timeMin = opts.timeMin || googleCalendarTimeMin(now);
+    const events = [];
+    let pageToken = '';
+    const seenTokens = new Set();
+    for (let page = 0; page < GCAL_MAX_PAGES; page++) {
+      const url = buildGoogleCalendarListUrl(timeMin, pageToken);
+      const res = await fetchImpl(url, {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      if (!res || !res.ok) {
+        const status = res && res.status ? res.status : 0;
+        const err = new Error(status ? ('Google Calendar request failed (' + status + ')') : 'Google Calendar request failed');
+        err.status = status;
+        throw err;
+      }
+      const data = await res.json();
+      const batch = (data && Array.isArray(data.items)) ? data.items : [];
+      batch.forEach(ev => events.push(ev));
+      const next = data && data.nextPageToken ? String(data.nextPageToken) : '';
+      if (!next || seenTokens.has(next)) break;
+      seenTokens.add(next);
+      pageToken = next;
+    }
+    return { events, timeMin };
+  }
+
+  async function syncGoogleCalendarPull(options) {
+    const opts = options || {};
+    const token = String(opts.token || '').trim();
+    const items = Array.isArray(opts.items) ? opts.items : [];
+    if (!token) {
+      return {
+        ok: false,
+        code: 'no-token',
+        message: 'Google Calendar is not connected. Add an access token before syncing.',
+        items,
+        added: 0,
+        linked: 0,
+        skipped: 0,
+        updated: 0,
+        lastSynced: null
+      };
+    }
     try {
-      const cleanDt = date.replace(/-/g, '');
+      const pulled = await fetchAllGoogleCalendarEvents(token, {
+        fetch: opts.fetch,
+        now: opts.now,
+        timeMin: opts.timeMin
+      });
+      const merged = mergePulledGoogleEvents(items, pulled.events, {
+        projects: opts.projects || [],
+        leads: opts.leads || [],
+        deletedGcalIds: opts.deletedGcalIds || []
+      });
+      const now = opts.now ? new Date(opts.now) : new Date();
+      return {
+        ok: true,
+        code: 'synced',
+        message: '',
+        items: merged.items,
+        added: merged.added,
+        linked: merged.linked,
+        skipped: merged.skipped,
+        updated: merged.updated,
+        lastSynced: now.toISOString(),
+        timeMin: pulled.timeMin,
+        fetched: pulled.events.length
+      };
+    } catch (err) {
+      const status = err && err.status ? err.status : 0;
+      let message = 'Could not reach Google Calendar. Nothing was changed.';
+      if (status === 401 || status === 403) {
+        message = 'Google rejected the access token. It may have expired. Nothing was changed.';
+      } else if (status) {
+        message = 'Google Calendar returned an error (' + status + '). Nothing was changed.';
+      }
+      return {
+        ok: false,
+        code: status ? 'http-error' : 'network-error',
+        status,
+        message,
+        items,
+        added: 0,
+        linked: 0,
+        skipped: 0,
+        updated: 0,
+        lastSynced: null
+      };
+    }
+  }
+
+  async function pushEventToGoogleCalendarApi({ title, date, time, location, gcalToken, finlandId }) {
+    if (!gcalToken || !title || !date) return null;
+    try {
       let startObj = { date: date };
       let endObj = { date: date };
       if (time) {
@@ -47116,11 +47462,15 @@ ${sectionsText}
       const payload = {
         summary: title,
         location: location || '',
-        description: 'Scheduled via Finland Calendar & Plan',
+        description: FINLAND_PUSH_DESCRIPTION,
         start: startObj,
         end: endObj
       };
-      const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+      if (finlandId) {
+        payload.iCalUID = String(finlandId) + FINLAND_CAL_UID_SUFFIX;
+        payload.extendedProperties = { private: { finlandId: String(finlandId) } };
+      }
+      const res = await fetch(GCAL_EVENTS_ENDPOINT, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${gcalToken}`,
@@ -47128,10 +47478,12 @@ ${sectionsText}
         },
         body: JSON.stringify(payload)
       });
-      return res.ok;
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      return (data && data.id) ? data.id : null;
     } catch (err) {
       console.warn('Google Calendar API push error:', err);
-      return false;
+      return null;
     }
   }
 
@@ -47249,70 +47601,29 @@ ${sectionsText}
     });
 
     document.getElementById('calPlanSyncNowGcalBtn')?.addEventListener('click', async () => {
-      const gcalToken = (state.calendarPlan && state.calendarPlan.gcalToken) || (typeof localStorage !== 'undefined' ? localStorage.getItem('finland_gcal_token') : null);
-      if (gcalToken) {
-        try {
-          const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=100&singleEvents=true&orderBy=startTime', {
-            headers: { 'Authorization': `Bearer ${gcalToken}` }
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const items = data.items || [];
-            if (!Array.isArray(state.calendarPlan.items)) state.calendarPlan.items = [];
-            let fetchedCount = 0;
-            items.forEach(ev => {
-              const startRaw = ev.start?.dateTime || ev.start?.date;
-              if (!startRaw) return;
-              let ymd = '';
-              let time = '';
-              if (startRaw.includes('T')) {
-                const parts = startRaw.split('T');
-                ymd = parts[0];
-                time = (parts[1] || '').substring(0, 5);
-              } else {
-                ymd = startRaw;
-              }
-              const gId = 'gcal_' + ev.id;
-              const existingIdx = state.calendarPlan.items.findIndex(i => i.id === gId || i.gcalId === ev.id);
-              const isMeeting = true;
-              const itemObj = {
-                id: gId,
-                gcalId: ev.id,
-                title: ev.summary || 'Google Calendar Event',
-                date: ymd,
-                time: time,
-                location: ev.location || '',
-                subType: 'meetings',
-                kind: 'calendar',
-                source: 'meetings',
-                syncGcal: true,
-                htmlLink: ev.htmlLink || ''
-              };
-              if (existingIdx !== -1) {
-                state.calendarPlan.items[existingIdx] = { ...state.calendarPlan.items[existingIdx], ...itemObj };
-              } else {
-                state.calendarPlan.items.push(itemObj);
-                fetchedCount++;
-              }
-            });
-            state.calendarPlan.gcalLastSynced = new Date().toISOString();
-            saveCalendarPlanData();
-            renderCalendarPlanView();
-            renderSidebarSubscriptionCalendar();
-            showToast('Google Calendar Synced ✓', `Fetched ${fetchedCount} new meetings & events directly from Google Calendar API.`, 'success');
-            return;
-          }
-        } catch (apiErr) {
-          console.warn('Google Calendar API fetch error:', apiErr);
+      if (!state.calendarPlan) loadCalendarPlanData();
+      const gcalToken = ((state.calendarPlan && state.calendarPlan.gcalToken) || (typeof localStorage !== 'undefined' ? localStorage.getItem('finland_gcal_token') : '') || '').trim();
+      const result = await syncGoogleCalendarPull({
+        token: gcalToken,
+        items: state.calendarPlan.items || [],
+        projects: (state.budget && state.budget.projects) || [],
+        leads: (state.budget && state.budget.leads) || [],
+        deletedGcalIds: state.calendarPlan.deletedGcalIds || []
+      });
+      if (!result.ok) {
+        if (result.code === 'no-token') {
+          showToast('Google Calendar Not Connected', 'Add a Google access token before syncing. Nothing was pulled, and the last synced time was left unchanged.', 'error');
+        } else {
+          showToast('Google Calendar Sync Failed', result.message || 'Google Calendar could not be reached. Nothing was changed.', 'error');
         }
+        return;
       }
-
-      state.calendarPlan.gcalLastSynced = new Date().toISOString();
+      state.calendarPlan.items = result.items;
+      state.calendarPlan.gcalLastSynced = result.lastSynced;
       saveCalendarPlanData();
       renderCalendarPlanView();
       renderSidebarSubscriptionCalendar();
-      const acctLabel = (state.calendarPlan && state.calendarPlan.gcalAccount) ? state.calendarPlan.gcalAccount : 'Google Calendar';
-      showToast('Google Calendar Synced ✓', `Project deadlines & Calendar events synced with ${acctLabel}.`, 'success');
+      showToast('Google Calendar Synced ✓', `Fetched ${result.added || 0} new meetings & events directly from Google Calendar API.`, 'success');
     });
 
     document.getElementById('calPlanExportIcsBtn')?.addEventListener('click', exportCalendarPlanToIcs);
@@ -47524,6 +47835,7 @@ ${sectionsText}
         htmlLink = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(title)}&dates=${dtParam}${location ? '&location=' + encodeURIComponent(location) : ''}`;
       }
 
+      let savedId = id;
       if (id) {
         const idx = (state.calendarPlan.items || []).findIndex(i => i.id === id);
         if (idx !== -1) {
@@ -47542,8 +47854,9 @@ ${sectionsText}
           };
         }
       } else {
+        savedId = 'calplan_' + Date.now();
         state.calendarPlan.items.push({
-          id: 'calplan_' + Date.now(),
+          id: savedId,
           title,
           date,
           time,
@@ -47560,7 +47873,15 @@ ${sectionsText}
       // If token is present and user chose to sync with Google Calendar, attempt direct push
       const gcalToken = (state.calendarPlan && state.calendarPlan.gcalToken) || (typeof localStorage !== 'undefined' ? localStorage.getItem('finland_gcal_token') : null);
       if (syncGcal && gcalToken && typeof pushEventToGoogleCalendarApi === 'function') {
-        pushEventToGoogleCalendarApi({ title, date, time, location, gcalToken });
+        const pushedForId = savedId;
+        pushEventToGoogleCalendarApi({ title, date, time, location, gcalToken, finlandId: pushedForId }).then((googleId) => {
+          if (!googleId || !state.calendarPlan || !Array.isArray(state.calendarPlan.items)) return;
+          const linked = state.calendarPlan.items.find(i => i && i.id === pushedForId);
+          if (linked && !linked.gcalId) {
+            linked.gcalId = googleId;
+            saveCalendarPlanData();
+          }
+        }).catch(() => {});
       }
 
       saveCalendarPlanData();
@@ -48853,6 +49174,12 @@ ${sectionsText}
   window._saveFreelanceProjectsOrder = saveFreelanceProjectsOrder;
   window._loadCalendarPlanData = loadCalendarPlanData;
   window._saveCalendarPlanData = saveCalendarPlanData;
+  window._getAllCategoriesList = getAllCategoriesList;
+  window._mergePulledGoogleEvents = mergePulledGoogleEvents;
+  window._fetchAllGoogleCalendarEvents = fetchAllGoogleCalendarEvents;
+  window._syncGoogleCalendarPull = syncGoogleCalendarPull;
+  window._calendarTitlesMatch = calendarTitlesMatch;
+  window._googleCalendarTimeMin = googleCalendarTimeMin;
   window._setSelectedMonthPeriod = setSelectedMonthPeriod;
   window._ensureSavedCustomColorsInPalettes = ensureSavedCustomColorsInPalettes;
 
