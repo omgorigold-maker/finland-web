@@ -10972,6 +10972,7 @@ FOLDER CONTENTS:
     const statusBadge = document.getElementById('revolutStatusBadge');
     const connectBtn = document.getElementById('revolutConnectBtn');
     const syncBtn = document.getElementById('revolutSyncNowBtn');
+    const codeStep = document.getElementById('revolutCodeStep');
     if (!statusText || !statusBadge) return;
 
     if (isDemoMode()) {
@@ -10980,6 +10981,7 @@ FOLDER CONTENTS:
       statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 font-bold shrink-0';
       if (connectBtn) connectBtn.classList.add('hidden');
       if (syncBtn) syncBtn.classList.add('hidden');
+      if (codeStep) codeStep.classList.add('hidden');
       return;
     }
 
@@ -10989,6 +10991,7 @@ FOLDER CONTENTS:
       statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-bold shrink-0';
       if (connectBtn) connectBtn.classList.add('hidden');
       if (syncBtn) syncBtn.classList.add('hidden');
+      if (codeStep) codeStep.classList.add('hidden');
       return;
     }
 
@@ -10997,18 +11000,35 @@ FOLDER CONTENTS:
       if (!resp.ok) throw new Error('Status unavailable');
       const data = await resp.json();
       const rev = (data && data.revolut) || {};
+      const isPending = Boolean(rev.pending_auth);
+
+      if (codeStep) codeStep.classList.toggle('hidden', !isPending);
 
       if (rev.connected) {
         const ibans = (rev.accounts || []).map(a => a.iban || a.currency).filter(Boolean).join(', ');
         const daysLeft = typeof rev.days_remaining === 'number' ? `${rev.days_remaining}d left` : 'Active';
-        statusText.textContent = ibans ? `Connected • ${ibans}` : 'Connected & auto-syncing';
-        statusBadge.textContent = `Connected (${daysLeft})`;
-        statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-bold shrink-0';
+        statusText.textContent = isPending
+          ? 'Renewal started — paste the enablebanking.com/?code=... link below'
+          : (ibans ? `Connected • ${ibans}` : 'Connected & auto-syncing');
+        statusBadge.textContent = isPending ? 'Pending Renewal' : `Connected (${daysLeft})`;
+        statusBadge.className = isPending
+          ? 'text-[10px] px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 font-bold shrink-0'
+          : 'text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-bold shrink-0';
         if (syncBtn) syncBtn.classList.remove('hidden');
         if (connectBtn) {
           connectBtn.classList.remove('hidden');
           const label = connectBtn.querySelector('span');
           if (label) label.textContent = 'Renew Link';
+        }
+      } else if (rev.configured && isPending) {
+        statusText.textContent = 'Approval started — paste the enablebanking.com/?code=... link below';
+        statusBadge.textContent = 'Pending Link';
+        statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 font-bold shrink-0';
+        if (syncBtn) syncBtn.classList.add('hidden');
+        if (connectBtn) {
+          connectBtn.classList.remove('hidden');
+          const label = connectBtn.querySelector('span');
+          if (label) label.textContent = 'Connect Revolut';
         }
       } else if (rev.configured) {
         statusText.textContent = 'App key ready — click Connect Revolut to authorize';
@@ -11030,6 +11050,7 @@ FOLDER CONTENTS:
       statusText.textContent = 'Managed on your local Mac server';
       statusBadge.textContent = 'Offline';
       statusBadge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 font-bold shrink-0';
+      if (codeStep) codeStep.classList.add('hidden');
     }
   }
 
@@ -13892,6 +13913,7 @@ Status: Paid in Full`;
               return;
             }
             if (revolutCodeStep) revolutCodeStep.classList.remove('hidden');
+            refreshRevolutStatusUI();
             window.open(res.url, '_blank', 'noopener');
             showToast('Approve in Revolut', 'Approve access in the opened tab, then paste the redirected enablebanking.com link back here.', 'info');
           } catch (err) {
