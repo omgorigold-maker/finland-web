@@ -4881,6 +4881,16 @@ ${escapeHtml(data || '')}
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
+  function expenseMatchesSubscription(e, sub) {
+    if (e.subscriptionId || e.generatedFromSubId) {
+      return (e.subscriptionId === sub.id || e.generatedFromSubId === sub.id);
+    }
+    const normSub = normalizeServiceName(sub.name);
+    const normExp = normalizeServiceName(e.title || '');
+    if (normSub && normExp && normExp === normSub) return true;
+    return !!(e.title && sub.name && e.title.trim().toLowerCase() === sub.name.trim().toLowerCase());
+  }
+
   function isSubscriptionPaidInMonth(sub, yearMonthStr) {
     if (!sub) return false;
     const targetMonth = yearMonthStr || getCurrentLocalYearMonth();
@@ -4888,17 +4898,7 @@ ${escapeHtml(data || '')}
       if (sub.manualPaidMonths[targetMonth] === true) return true;
       if (sub.manualPaidMonths[targetMonth] === false) return false;
     }
-    const normSub = normalizeServiceName(sub.name);
-    return (state.expenses || []).some(e => {
-      if (!e.date || !e.date.startsWith(targetMonth)) return false;
-      if (e.subscriptionId || e.generatedFromSubId) {
-        return (e.subscriptionId === sub.id || e.generatedFromSubId === sub.id);
-      }
-      const normExp = normalizeServiceName(e.title || '');
-      if (normSub && normExp && normExp === normSub) return true;
-      if (e.title && sub.name && e.title.trim().toLowerCase() === sub.name.trim().toLowerCase()) return true;
-      return false;
-    });
+    return (state.expenses || []).some(e => e.date && e.date.startsWith(targetMonth) && expenseMatchesSubscription(e, sub));
   }
 
   function getSubscriptionBilledDateForMonth(sub, targetMonth) {
@@ -16315,6 +16315,8 @@ function initSortableWidgets() {
       if (!exp || exp.isSubscription || exp.isIncome || exp.type === 'income' || exp.category === 'Income') return;
       if (!FIXED_CATEGORIES.includes(exp.category)) return;
       if (!exp.date || (!isAll && !exp.date.startsWith(monthKey))) return;
+      // A payment that matches a bill/subscription counted above is that bill's payment, not a second cost.
+      if ((state.subscriptions || []).some(sub => expenseMatchesSubscription(exp, sub) && isSubscriptionCountedInMonth(sub, exp.date.slice(0, 7)))) return;
       const amt = convertCurrency(parseFloat(exp.amount) || 0, exp.currency || 'EUR', cur);
       if (String(exp.category || '').trim().toLowerCase() === 'subscriptions') {
         subscriptions += amt;
